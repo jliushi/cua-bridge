@@ -117,10 +117,59 @@ function resolveWindow(key) {
   return win;
 }
 
-let browserCtx = null;
+let browserCtx = null;      // persistent Playwright context (isolated profile)
+let cdpBrowser = null;      // Browser connected over CDP to the real Chrome
+let browserMode = null;     // "cdp" | "profile"
 let activePage = null;
 
-async function ensureBrowser({ headless = false } = {}) {
+const CDP_URL = process.env.CUA_CDP_URL || "http://127.0.0.1:9222";
+const CHROME_EXE = process.env.CUA_CHROME || "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+const REAL_USER_DATA =
+  process.env.CUA_CHROME_PROFILE ||
+  path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "User Data");
+
+async function cdpAlive() {
+  try {
+    const r = await fetch(CDP_URL + "/json/version", { signal: AbortSignal.timeout(1200) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function launchRealChrome(extra = []) {
+  if (!fs.existsSync(CHROME_EXE)) throw new Error(`chrome.exe not found at ${CHROME_EXE}`);
+  const { spawn } = await import("node:child_process");
+  spawn("taskkill.exe", ["/IM", "chrome.exe", "/F"], { stdio: "ignore" }).unref();
+  await new Promise((r) => setTimeout(r, 2500));
+  spawn(
+    CHROME_EXE,
+    [
+      "--remote-debugging-port=9222",
+      `--user-data-dir=${REAL_USER_DATA}`,
+      "--restore-last-session",
+      "--no-first-run",
+      "--no-default-browser-check",
+      ...extra,
+    ],
+    { detached: true, stdio: "ignore" },
+  ).unref();
+  for (let i = 0; i < 40; i++) {
+    if (await cdpAlive()) return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`Chrome did not open the debug port on ${CDP_URL}`);
+}
+
+async function openCdp() {
+  if (cdpBrowser) return cdpBrowser.contexts()[0];
+  const { chromium } = playwright();
+  cdpBrowser = await chromium.connectOverCDP(CDP_URL);
+  browserMode = "cdp";
+  return cdpBrowser.contexts()[0];
+}
+
+async function openProfile({ headless = false } = {}) {
   if (browserCtx) return browserCtx;
   const { chromium } = playwright();
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
@@ -131,6 +180,7 @@ async function ensureBrowser({ headless = false } = {}) {
     args: ["--start-maximized", "--disable-blink-features=AutomationControlled"],
     ignoreDefaultArgs: ["--enable-automation"],
   });
+  browserMode = "profile";
   browserCtx.on("close", () => {
     browserCtx = null;
     activePage = null;
@@ -139,10 +189,46 @@ async function ensureBrowser({ headless = false } = {}) {
   return browserCtx;
 }
 
+/**
+ * Default is the user's real Chrome. An isolated empty profile is never
+ * substituted silently — that is a different browser, with none of their
+ * logins, and pretending otherwise wastes a whole task.
+ *
+ * mode: "cdp" (default) | "profile" (scratch, explicit only)
+ * restart: relaunch the real Chrome with the debug port if it is not up
+ */
+async function ensureBrowser({ headless = false, mode = "cdp", restart = false } = {}) {
+  if (browserMode && browserMode !== mode) {
+    throw new Error(`Browser is open in "${browserMode}" mode. Call browser_close first to switch to "${mode}".`);
+  }
+
+  if (mode === "profile") return openProfile({ headless });
+
+  if (!(await cdpAlive())) {
+    if (!restart) {
+      throw new Error(
+        `Not attached: no debug port on ${CDP_URL}. The user's real Chrome is not attachable right now.\n` +
+          `Call browser_open with restart=true (closes Chrome, reopens it on the real profile with --restore-last-session), ` +
+          `or have the user run chrome-debug.cmd once.\n` +
+          `An isolated empty profile is available only if explicitly asked for: mode="profile" — it has none of their logins.`,
+      );
+    }
+    await launchRealChrome();
+  }
+  return openCdp();
+}
+
+async function ctx() {
+  if (cdpBrowser) return cdpBrowser.contexts()[0];
+  if (browserCtx) return browserCtx;
+  return ensureBrowser();
+}
+
 async function page() {
-  await ensureBrowser();
+  const c = await ctx();
   if (!activePage || activePage.isClosed()) {
-    activePage = browserCtx.pages().slice(-1)[0] || (await browserCtx.newPage());
+    const pages = c.pages();
+    activePage = pages.length ? pages[pages.length - 1] : await c.newPage();
   }
   return activePage;
 }
@@ -355,13 +441,46 @@ tool(
 
 tool(
   "browser_open",
-  "Start the browser (persistent Chrome profile, logins survive) and optionally navigate. Returns the current url and title.",
-  { type: "object", properties: { url: { type: "string" }, headless: { type: "boolean", default: false } }, additionalProperties: false },
+  "Attach to the user's real Chrome (their logins, their tabs) and optionally navigate. Requires the debug port: if it is not up, pass restart=true to relaunch Chrome on the real profile, or the call fails with instructions. mode=\"profile\" opens an isolated scratch browser — it has none of their logins, so only use it when explicitly asked.",
+  {
+    type: "object",
+    properties: {
+      url: { type: "string" },
+      headless: { type: "boolean", default: false },
+      mode: { type: "string", enum: ["cdp", "profile"], default: "cdp" },
+      restart: { type: "boolean", default: false, description: "Relaunch the real Chrome with the debug port if it is not listening. Closes the current Chrome window; tabs restore." },
+    },
+    additionalProperties: false,
+  },
   async (a) => {
-    await ensureBrowser({ headless: a.headless === true });
+    await ensureBrowser({ headless: a.headless === true, mode: a.mode || "cdp", restart: a.restart === true });
     const p = await page();
     if (a.url) await p.goto(a.url, { waitUntil: "domcontentloaded", timeout: 45000 });
-    return text(`${p.url()}\n${await p.title()}`);
+    const c = await ctx();
+    const cookies = (await c.cookies()).length;
+    const note =
+      browserMode === "cdp"
+        ? `mode=cdp — the user's real Chrome, ${cookies} cookies, logins intact`
+        : `mode=profile — isolated scratch profile, ${cookies} cookies. This is NOT the user's browser.`;
+    return text(`${p.url()}\n${await p.title()}\n\n${note}`);
+  },
+);
+
+tool(
+  "chrome_debug",
+  "Report or enable the CDP endpoint on the user's real Chrome. Without restart=true it only reports. With restart=true it closes Chrome and reopens it on the real profile with --remote-debugging-port and --restore-last-session.",
+  { type: "object", properties: { restart: { type: "boolean", default: false } }, additionalProperties: false },
+  async (a) => {
+    if (await cdpAlive()) return text(`listening on ${CDP_URL} — browser_open will attach to the real Chrome`);
+    if (!a.restart) {
+      return text(
+        `No CDP endpoint on ${CDP_URL}. Chrome is not attachable right now.\n` +
+          `restart=true relaunches Chrome on the real profile (${REAL_USER_DATA}); ` +
+          `the current window closes and tabs restore via --restore-last-session.`,
+      );
+    }
+    await launchRealChrome();
+    return text(`Chrome relaunched on the real profile; ${CDP_URL} is up. browser_* now sees the user's logins.`);
   },
 );
 
@@ -511,10 +630,10 @@ tool(
     additionalProperties: false,
   },
   async (a) => {
-    await ensureBrowser();
-    const pages = browserCtx.pages();
+    const c = await ctx();
+    const pages = c.pages();
     if (a.action === "new") {
-      activePage = await browserCtx.newPage();
+      activePage = await c.newPage();
       if (a.url) await activePage.goto(a.url, { waitUntil: "domcontentloaded" });
       return text(`opened tab ${pages.length}`);
     }
@@ -528,7 +647,7 @@ tool(
     if (a.action === "close") {
       const p = pages[a.index ?? 0];
       if (p) await p.close();
-      activePage = browserCtx.pages().slice(-1)[0] || null;
+      activePage = c.pages().slice(-1)[0] || null;
       return text("closed");
     }
     return text(pages.map((p, i) => `${i}\t${p.url()}`).join("\n"));
@@ -610,6 +729,8 @@ rl.on("line", (line) => {
 rl.on("close", async () => {
   try {
     if (browserCtx) await browserCtx.close();
+    // never close a CDP-connected Chrome: it is the user's own browser
+    if (cdpBrowser) await cdpBrowser.close().catch(() => {});
   } catch {}
   process.exit(0);
 });

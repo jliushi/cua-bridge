@@ -7,11 +7,36 @@
 | 通路 | 底层 | 用途 |
 |---|---|---|
 | `desktop_*` | `@oai/sky`（SendInput + UI Automation + Windows.Graphics.Capture） | 操作 Windows 原生应用窗口 |
-| `browser_*` | Playwright + 系统 Chrome（持久化 profile） | 导航、点击、填表、截图 |
+| `browser_*` | Playwright 通过 CDP 接管用户**真实的 Chrome** | 导航、点击、填表、截图 |
 
 `desktop_*` 用的就是 Codex 自己那套栈，从 Codex 运行时的 `node_modules` 里按绝对路径直接 import——不复制、不打补丁、不建 junction。Codex 升级后自动跟着走。
 
-`browser_*` **不是** Codex 的内置浏览器。那个是 app 内的 webview，没有调试端口，也拿不到凭据。Playwright 是它的等价替代，而且在网页任务上更强：DOM 级定位不用猜坐标，登录态还持久。
+`browser_*` 接管的是用户**正在用的那个 Chrome**：他的 profile、他的 cookie、他的标签页。这是重点——独立的 Playwright profile **一个登录态都没有**，自动化 agent 悄悄开一个出来比不开还糟，因为它看起来在干活。
+
+## 登录态
+
+接管要求 Chrome 开 CDP 端口。二选一：
+
+```powershell
+# 点一下，只需一次
+chrome-debug.cmd
+
+# 或者让 agent 自己来
+browser_open { url, restart: true }
+```
+
+两者都是关掉 Chrome、按 `--remote-debugging-port=9222 --restore-last-session` 重开在真实 profile 上，标签页会回来。
+
+端口没开时 `browser_open` **直接报错**，不会退回到空 profile——`mode="profile"` 仍然存在，但必须显式要求，只用于临时性的自动化。
+
+每次 `browser_open` 的结果末尾都会标明模式和 cookie 数：
+
+```
+mode=cdp — the user's real Chrome, 3184 cookies, logins intact
+mode=profile — isolated scratch profile, 0 cookies. This is NOT the user's browser.
+```
+
+这个数是 0，就说明用错了浏览器。
 
 ## 为什么不能直接连 Codex 的内置浏览器
 
@@ -68,7 +93,7 @@ desktop_launch     按 app id 或 .exe 路径启动
 **browser** —— profile 在 `state/chrome-profile`，登录态跨会话保留。
 
 ```
-browser_open        启动 Chrome，可带 url
+browser_open        接管用户真实 Chrome，可带 url
 browser_goto        当前标签导航
 browser_snapshot    返回 url/title/正文 + 可交互元素 ref 列表
 browser_click       按 ref / CSS selector / 坐标点击
@@ -77,6 +102,7 @@ browser_press       按键
 browser_screenshot  截图
 browser_eval        在页面里执行 JS
 browser_tabs        列 / 切 / 关 / 新建标签
+chrome_debug        查看 / 开启 CDP 端点（restart=true 会重开 Chrome）
 ```
 
 `browser_snapshot` 的 ref（`e1`、`e2`…）每次快照重新分配，页面变了就重新快照。

@@ -7,11 +7,36 @@ Two surfaces:
 | Surface | Backing | Use for |
 |---|---|---|
 | `desktop_*` | `@oai/sky` (SendInput + UI Automation + Windows.Graphics.Capture) | driving native Windows app windows |
-| `browser_*` | Playwright + installed Chrome, persistent profile | navigation, clicking, forms, screenshots |
+| `browser_*` | Playwright attached over CDP to the user's **real Chrome** | navigation, clicking, forms, screenshots |
 
 `desktop_*` is the exact stack Codex uses, imported by absolute path out of the Codex runtime's `node_modules`. Nothing is copied, patched, or junctioned — a Codex update carries the bridge along.
 
-`browser_*` is **not** Codex's in-app browser. That one is a webview with no debug port and no way to hand out its credentials. Playwright is the portable equivalent, and for web work it is strictly stronger: DOM-level targeting instead of pixel guessing, and logins survive across sessions.
+`browser_*` attaches to the Chrome the user is already using: their profile, their cookies, their tabs. That is the whole point — an isolated Playwright profile has **zero logins**, and an automation agent that quietly opens one is worse than useless, because it looks like it is working.
+
+## Login state
+
+Attaching needs Chrome to listen on CDP. One of:
+
+```powershell
+# one click, once
+chrome-debug.cmd
+
+# or let the agent do it
+browser_open { url, restart: true }
+```
+
+Both close Chrome and reopen it on the real profile with `--remote-debugging-port=9222 --restore-last-session`. Tabs come back.
+
+Without the port, `browser_open` **fails** and says why. It does not fall back to an empty profile — `mode="profile"` exists but has to be asked for explicitly, and it is only for scratch automation.
+
+Every `browser_open` result ends with the mode and cookie count:
+
+```
+mode=cdp — the user's real Chrome, 3184 cookies, logins intact
+mode=profile — isolated scratch profile, 0 cookies. This is NOT the user's browser.
+```
+
+If that number is 0, you are on the wrong browser.
 
 ## Why not just attach to Codex's in-app browser
 
@@ -41,6 +66,9 @@ Test-Path "$env:LOCALAPPDATA\OpenAI\Codex\runtimes\cua_node"
 # 2) register with Devin CLI (user scope, applies everywhere)
 devin mcp add cua --scope user -- "C:\Program Files\nodejs\node.exe" "D:\tools\cua-bridge\server.mjs"
 
+# 2b) make Chrome attachable (closes Chrome once, restores tabs)
+.\chrome-debug.cmd
+
 # 3) verify
 devin mcp list
 devin --permission-mode dangerous -p "Call the cua tool desktop_apps and list the first three window titles."
@@ -68,7 +96,7 @@ desktop_launch     by app id or explicit .exe
 **browser** — profile lives in `state/chrome-profile`, logins persist.
 
 ```
-browser_open        start Chrome, optionally navigate
+browser_open        attach to the user's real Chrome, optionally navigate
 browser_goto        navigate the active tab
 browser_snapshot    url + title + text + numbered interactive refs
 browser_click       by ref / CSS selector / coordinates
@@ -77,6 +105,7 @@ browser_press       key
 browser_screenshot  png
 browser_eval        evaluate JS in the page
 browser_tabs        list / switch / close / new
+chrome_debug        report or enable the CDP endpoint (restart=true relaunches Chrome)
 ```
 
 `browser_snapshot` refs (`e1`, `e2`, …) are reassigned on every snapshot. Re-snapshot after anything changes.
