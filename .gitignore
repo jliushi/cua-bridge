@@ -1,0 +1,9 @@
+# persistent Chrome profile + session state
+state/
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp
