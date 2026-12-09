@@ -13,30 +13,27 @@ Two surfaces:
 
 `browser_*` attaches to the Chrome the user is already using: their profile, their cookies, their tabs. That is the whole point — an isolated Playwright profile has **zero logins**, and an automation agent that quietly opens one is worse than useless, because it looks like it is working.
 
-## Login state
+## Login state — read this before trusting the tool
 
-Attaching needs Chrome to listen on CDP. One of:
+Chrome 136+ **refuses** `--remote-debugging-port` when `--user-data-dir` points at the
+default profile. Verified by accident, and it is a clean A/B:
 
-```powershell
-# one click, once
-chrome-debug.cmd
+| launch | user-data-dir | debug port |
+|---|---|---|
+| A | `...\Google\Chrome\User` (non-default) | opened, CDP answered |
+| B | `...\Google\Chrome\User Data` (default) | refused, Chrome ran normally |
 
-# or let the agent do it
-browser_open { url, restart: true }
-```
+So "attach to the user's live Chrome" is **not possible** on current Chrome. Anyone who
+tells you otherwise tested with a scratch profile and extrapolated.
 
-Both close Chrome and reopen it on the real profile with `--remote-debugging-port=9222 --restore-last-session`. Tabs come back.
+The only path that keeps logins is a **copy of the real profile at a non-default path**:
+cookies, Local Storage and `Local State` are copied while Chrome is closed, Chrome is
+launched on the copy with the port, and it decrypts the cookies itself (same user, same
+DPAPI). It is a snapshot — newer logins need a re-sync.
 
-Without the port, `browser_open` **fails** and says why. It does not fall back to an empty profile — `mode="profile"` exists but has to be asked for explicitly, and it is only for scratch automation.
-
-Every `browser_open` result ends with the mode and cookie count:
-
-```
-mode=cdp — the user's real Chrome, 3184 cookies, logins intact
-mode=profile — isolated scratch profile, 0 cookies. This is NOT the user's browser.
-```
-
-If that number is 0, you are on the wrong browser.
+Until that lands, treat `browser_*` as having **no login state**: `mode=profile` is an
+empty scratch browser, `mode=cdp` only works against a Chrome you launched yourself with
+a non-default profile directory.
 
 ## Why not just attach to Codex's in-app browser
 
