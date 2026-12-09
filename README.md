@@ -13,27 +13,32 @@ Two surfaces:
 
 `browser_*` attaches to the Chrome the user is already using: their profile, their cookies, their tabs. That is the whole point — an isolated Playwright profile has **zero logins**, and an automation agent that quietly opens one is worse than useless, because it looks like it is working.
 
-## Login state — read this before trusting the tool
+## Login state — measured, not assumed
 
-Chrome 136+ **refuses** `--remote-debugging-port` when `--user-data-dir` points at the
-default profile. Verified by accident, and it is a clean A/B:
+There is no way to give an external tool the user's existing Chrome logins on current
+Chrome. Two independent walls, both verified here:
 
-| launch | user-data-dir | debug port |
-|---|---|---|
-| A | `...\Google\Chrome\User` (non-default) | opened, CDP answered |
-| B | `...\Google\Chrome\User Data` (default) | refused, Chrome ran normally |
+**1. CDP is refused on the default profile path.** Chrome 136+ ignores
+`--remote-debugging-port` when `--user-data-dir` is the default. Two launches differing
+only in that path: non-default opened the port and answered CDP, default did not.
 
-So "attach to the user's live Chrome" is **not possible** on current Chrome. Anyone who
-tells you otherwise tested with a scratch profile and extrapolated.
+**2. A copied profile loses every cookie.** Chrome 127+ App-Bound Encryption binds the
+cookie key to the profile path. Measured end to end:
 
-The only path that keeps logins is a **copy of the real profile at a non-default path**:
-cookies, Local Storage and `Local State` are copied while Chrome is closed, Chrome is
-launched on the copy with the port, and it decrypts the cookies itself (same user, same
-DPAPI). It is a snapshot — newer logins need a re-sync.
+| stage | cookie rows |
+|---|---|
+| real profile, read through a VSS shadow copy | 3769 |
+| copied to another path | 3769 |
+| Chrome launched on that copy | **0** |
 
-Until that lands, treat `browser_*` as having **no login state**: `mode=profile` is an
-empty scratch browser, `mode=cdp` only works against a Chrome you launched yourself with
-a non-default profile directory.
+Chrome decrypts nothing at the new path and deletes the rows it cannot read.
+
+So `browser_*` runs its own Chrome under `state/chrome-profile`. It has no logins until
+someone signs in there once — after which the session persists indefinitely. That is the
+only workable model, and the tool says so in every result instead of pretending otherwise.
+
+`mode="cdp"` still exists for the case where the user launched Chrome themselves on a
+non-default `--user-data-dir` with the port open.
 
 ## Why not just attach to Codex's in-app browser
 

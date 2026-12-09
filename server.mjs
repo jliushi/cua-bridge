@@ -197,7 +197,7 @@ async function openProfile({ headless = false } = {}) {
  * mode: "cdp" (default) | "profile" (scratch, explicit only)
  * restart: relaunch the real Chrome with the debug port if it is not up
  */
-async function ensureBrowser({ headless = false, mode = "cdp", restart = false } = {}) {
+async function ensureBrowser({ headless = false, mode = "profile", restart = false } = {}) {
   if (browserMode && browserMode !== mode) {
     throw new Error(`Browser is open in "${browserMode}" mode. Call browser_close first to switch to "${mode}".`);
   }
@@ -207,10 +207,12 @@ async function ensureBrowser({ headless = false, mode = "cdp", restart = false }
   if (!(await cdpAlive())) {
     if (!restart) {
       throw new Error(
-        `Not attached: no debug port on ${CDP_URL}. The user's real Chrome is not attachable right now.\n` +
-          `Call browser_open with restart=true (closes Chrome, reopens it on the real profile with --restore-last-session), ` +
-          `or have the user run chrome-debug.cmd once.\n` +
-          `An isolated empty profile is available only if explicitly asked for: mode="profile" — it has none of their logins.`,
+        `Not attached: no debug port on ${CDP_URL}.\n` +
+          `Chrome 127+ binds cookie encryption to the profile path (App-Bound Encryption), so a copy of the real profile ` +
+          `loses every cookie the moment Chrome opens it elsewhere, and Chrome 136+ refuses the debug port on the default ` +
+          `profile path. Attaching to the user's live Chrome is therefore not possible.\n` +
+          `Use mode="profile": it is a separate browser with no logins, and the user has to sign in to each site once — ` +
+          `after that the session persists in state/chrome-profile.`,
       );
     }
     await launchRealChrome();
@@ -447,13 +449,13 @@ tool(
     properties: {
       url: { type: "string" },
       headless: { type: "boolean", default: false },
-      mode: { type: "string", enum: ["cdp", "profile"], default: "cdp" },
+      mode: { type: "string", enum: ["profile", "cdp"], default: "profile" },
       restart: { type: "boolean", default: false, description: "Relaunch the real Chrome with the debug port if it is not listening. Closes the current Chrome window; tabs restore." },
     },
     additionalProperties: false,
   },
   async (a) => {
-    await ensureBrowser({ headless: a.headless === true, mode: a.mode || "cdp", restart: a.restart === true });
+    await ensureBrowser({ headless: a.headless === true, mode: a.mode || "profile", restart: a.restart === true });
     const p = await page();
     if (a.url) await p.goto(a.url, { waitUntil: "domcontentloaded", timeout: 45000 });
     const c = await ctx();
@@ -461,7 +463,7 @@ tool(
     const note =
       browserMode === "cdp"
         ? `mode=cdp — the user's real Chrome, ${cookies} cookies, logins intact`
-        : `mode=profile — isolated scratch profile, ${cookies} cookies. This is NOT the user's browser.`;
+        : `mode=profile — separate browser, ${cookies} cookies. Not the user's Chrome; sign in here once and it persists.`;
     return text(`${p.url()}\n${await p.title()}\n\n${note}`);
   },
 );
