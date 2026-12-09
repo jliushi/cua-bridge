@@ -15,63 +15,17 @@
 
 ## 登录态
 
-接管要求 Chrome 开 CDP 端口。二选一：
+`browser_*` 跑的是自己那份 Chrome（`state/chrome-profile`），**没有任何登录态**，除非你在里面登录过一次——之后会一直保留。
 
-```powershell
-# 点一下，只需一次
-chrome-debug.cmd
+不是不想接你真实的 Chrome，是接不了，两条路都堵死，实测过：
 
-# 或者让 agent 自己来
-browser_open { url, restart: true }
-```
+| 阶段 | cookie 行数 |
+|---|---|
+| 真实库（VSS 只读快照） | 3769 |
+| 复制到别的路径 | 3769 |
+| 用副本启动 Chrome | **0** |
 
-两者都是关掉 Chrome、按 `--remote-debugging-port=9222 --restore-last-session` 重开在真实 profile 上，标签页会回来。
-
-端口没开时 `browser_open` **直接报错**，不会退回到空 profile——`mode="profile"` 仍然存在，但必须显式要求，只用于临时性的自动化。
-
-每次 `browser_open` 的结果末尾都会标明模式和 cookie 数：
-
-```
-mode=cdp — the user's real Chrome, 3184 cookies, logins intact
-mode=profile — isolated scratch profile, 0 cookies. This is NOT the user's browser.
-```
-
-这个数是 0，就说明用错了浏览器。
-
-## 为什么不能直接连 Codex 的内置浏览器
-
-内置浏览器由 app 的 `@oai/browser-desktop/service` 通过命名管道驱动。凭据（`BROWSER_USE_ACCESS_PIPE_PATH`、`EXECUTOR_ID`、`VERIFYING_IDENTITY`）是 app 启动 `node_repl` 时注入的。app 没开就没什么可连的；app 开着也不会交出来。
-
-实测：`ChatGPT.exe` 没有监听任何 CDP 端口。
-
-## 为什么 `desktop_*` 拒绝浏览器窗口
-
-`codex-computer-use.exe` 里带一套 URL 策略引擎（`src/policy/url_policy.rs`）。碰浏览器窗口之前它要先解析当前 URL——为此拉起 codex app-server 取 auth token，再向外请求判定。拿不到结果就中止整个回合：
-
-```
-Computer Use has been stopped for this turn because it could not verify
-whether the current browser URL is allowed.
-```
-
-二进制里能看到 `ComputerUseAllowForbiddenTargets`、`x-codex-browser-use-security-mode`、`disabled-for-local-testing` 这些字符串，紧挨着 `accountId` 和 `codex app-server did not return an auth token`。**四个可能的环境变量名全试过，一个都不认**——它是编译进去的。
-
-所以：浏览器走 `browser_*`，原生应用走 `desktop_*`。这不是偏好，是唯一能跑通的分工。
-
-## 装
-
-```powershell
-# 1) 需要装过 Codex —— runtime 就是依赖
-Test-Path "$env:LOCALAPPDATA\OpenAI\Codex\runtimes\cua_node"
-
-# 2) 注册到 Devin CLI（user 级，全局生效）
-devin mcp add cua --scope user -- "C:\Program Files\nodejs\node.exe" "D:\tools\cua-bridge\server.mjs"
-
-# 3) 验证
-devin mcp list
-devin --permission-mode dangerous -p "Call the cua tool desktop_apps and list the first three window titles."
-```
-
-任何 MCP 客户端都行——指向 `node server.mjs`，stdio 传输。
+Chrome 127+ 的 App-Bound Encryption 把密钥绑在 profile 路径上，换路径后一行都解不开，Chrome 直接删掉；Chrome 136+ 又拒绝在默认路径上开调试端口。
 
 ## 工具
 

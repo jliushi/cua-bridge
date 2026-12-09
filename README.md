@@ -68,9 +68,6 @@ Test-Path "$env:LOCALAPPDATA\OpenAI\Codex\runtimes\cua_node"
 # 2) register with Devin CLI (user scope, applies everywhere)
 devin mcp add cua --scope user -- "C:\Program Files\nodejs\node.exe" "D:\tools\cua-bridge\server.mjs"
 
-# 2b) make Chrome attachable (closes Chrome once, restores tabs)
-.\chrome-debug.cmd
-
 # 3) verify
 devin mcp list
 devin --permission-mode dangerous -p "Call the cua tool desktop_apps and list the first three window titles."
